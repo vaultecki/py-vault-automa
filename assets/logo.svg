@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="t">
+  <title id="t">VaultState logo: a state machine between JSON braces</title>
+  <rect x="8" y="8" width="240" height="240" rx="48" fill="#1e293b" stroke="#64748b" stroke-width="6"/>
+  <!-- JSON braces -->
+  <g fill="none" stroke="#94a3b8" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M66 56H60Q46 56 46 70V112Q46 128 32 128Q46 128 46 144V186Q46 200 60 200H66"/>
+    <path d="M190 56H196Q210 56 210 70V112Q210 128 224 128Q210 128 210 144V186Q210 200 196 200H190"/>
+  </g>
+  <!-- transitions: arcs on a circle of radius 50 around (128 134), clockwise -->
+  <g fill="none" stroke="#e2e8f0" stroke-width="8" stroke-linecap="round">
+    <path d="M155.3 92.1A50 50 0 0 1 177 124.5"/>
+    <path d="M150.7 178.6A50 50 0 0 1 113.4 181.8"/>
+    <path d="M78 134A50 50 0 0 1 96 95.7"/>
+  </g>
+  <g fill="#e2e8f0">
+    <path d="M0 0L-18 -10V10Z" transform="translate(178.5 135) rotate(85)"/>
+    <path d="M0 0L-18 -10V10Z" transform="translate(102 178.5) rotate(205)"/>
+    <path d="M0 0L-18 -10V10Z" transform="translate(103.5 89) rotate(-35)"/>
+  </g>
+  <!-- states; the amber one is the current state -->
+  <circle cx="128" cy="84" r="20" fill="#fbbf24"/>
+  <circle cx="171.3" cy="159" r="20" fill="#38bdf8"/>
+  <circle cx="84.7" cy="159" r="20" fill="#38bdf8"/>
+</svg>

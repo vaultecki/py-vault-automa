@@ -1,7 +1,9 @@
+import gc
 import json
 from pathlib import Path
 
 import pytest
+from psygnal import EmitLoopError
 
 from vault_state import FSMValidationError, VaultState
 
@@ -105,7 +107,37 @@ class TestValidation:
             },
         )
         fsm = VaultState(path, strict_mode=False)
+        assert "nowhere" in caplog.text
+        # The broken transition is dropped, so the FSM can't enter an undefined state
+        assert fsm.get_possible_transitions() == []
+        assert fsm.event("go") is False
         assert fsm.get_current_state() == "idle"
+
+    @pytest.mark.parametrize("strict_mode", [True, False])
+    @pytest.mark.parametrize(
+        "config",
+        [
+            None,
+            [],
+            {"initial": "a", "state": ["a"]},
+            {"initial": ["a"], "state": {"a": {}}},
+            {"initial": "a", "state": {"a": {"transition": {"go": ["a"]}}}},
+            {"initial": "a", "state": {"a": {"transition": None}}},
+            {"initial": "a", "state": {"a": {"data": [1]}}},
+            {"initial": "a", "state": {"a": {}}, "data": None},
+        ],
+    )
+    def test_wrong_types_raise_fsm_validation_error(self, tmp_path, config, strict_mode):
+        path = write_fsm(tmp_path, config)
+        with pytest.raises(FSMValidationError):
+            VaultState(path, strict_mode=strict_mode)
+
+    @pytest.mark.parametrize("content", [b'{"initial": "\xff"}', b"[" * 200_000])
+    def test_undecodable_file_raises_fsm_validation_error(self, tmp_path, content):
+        path = tmp_path / "broken.json"
+        path.write_bytes(content)
+        with pytest.raises(FSMValidationError):
+            VaultState(path)
 
 
 class TestStateAndTransitions:
@@ -166,6 +198,14 @@ class TestData:
     def test_get_data_state_unknown_state_returns_empty(self, fsm):
         assert fsm.get_data_state("nope") == {}
 
+    def test_returned_data_is_a_copy(self, tmp_path):
+        config = {"initial": "a", "data": {"pos": [1]}, "state": {"a": {"data": {"x": [1]}}}}
+        fsm = VaultState(write_fsm(tmp_path, config))
+        fsm.get_data()["pos"].append(2)
+        fsm.get_data_state()["new"] = True
+        fsm.get_data_state("a")["x"].append(2)
+        assert fsm.get_data() == {"pos": [1], "x": [1]}
+
 
 class TestGraphExport:
     def test_export_graph_structure(self, fsm):
@@ -183,9 +223,6 @@ class TestSignals:
         assert fsm.get_current_state() == "running"
 
     def test_automa_state_changed_emits_on_transition(self, fsm):
-        # psygnal keeps only a weakref to connected bound methods, so a bare
-        # bound method like `seen.append` is garbage-collected immediately; a
-        # lambda is kept alive strongly by the signal's internal slot list.
         seen = []
         fsm.automa_state_changed.connect(lambda state: seen.append(state))
         fsm.event("start")
@@ -211,6 +248,50 @@ class TestSignals:
         fsm_a.automa_state_changed.connect(lambda state: seen_a.append(state))
         fsm_b.event("start")
         assert seen_a == []
+
+    def test_nested_transitions_are_signalled_in_order(self, fsm):
+        seen = []
+
+        def finish_when_running(state):
+            if state == "running":
+                fsm.event("finish")
+
+        fsm.automa_state_changed.connect(finish_when_running)
+        fsm.automa_state_changed.connect(lambda state: seen.append(state))
+        fsm.event("start")
+        assert seen == ["running", "done"]
+        assert fsm.get_state_history() == ["idle", "running", "done"]
+
+    def test_failing_callback_raises_after_state_change(self, fsm):
+        def fail(state):
+            raise RuntimeError("boom")
+
+        fsm.automa_state_changed.connect(fail)
+        with pytest.raises(EmitLoopError):
+            fsm.event("start")
+        assert fsm.get_current_state() == "running"
+
+        # The FSM stays usable once the faulty callback is gone
+        fsm.automa_state_changed.disconnect(fail)
+        seen = []
+        fsm.automa_state_changed.connect(lambda state: seen.append(state))
+        fsm.event("stop")
+        assert seen == ["idle"]
+
+    def test_bound_methods_are_held_weakly(self, fsm):
+        seen = []
+
+        class Listener:
+            def on_change(self, state):
+                seen.append(state)
+
+        listener = Listener()
+        fsm.automa_state_changed.connect(listener.on_change)
+        fsm.event("start")
+        del listener
+        gc.collect()
+        fsm.event("stop")
+        assert seen == ["running"]
 
 
 class TestExampleFsm:

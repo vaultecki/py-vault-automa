@@ -1,9 +1,21 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="VaultState logo: a state machine between JSON braces" width="160">
+</p>
+
 # VaultState
 
-JSON-based Finite State Machine (FSM) implementation in Python, with signal
-support via `psygnal`, structure validation, and logging.
+[![CI](https://github.com/vaultecki/py-vault-automa/actions/workflows/ci.yml/badge.svg)](https://github.com/vaultecki/py-vault-automa/actions/workflows/ci.yml)
+
+A small finite state machine (FSM) for Python. You describe states, transitions
+and data in a JSON file; VaultState validates the file, processes events and
+notifies listeners through [`psygnal`](https://github.com/pyapp-kit/psygnal) signals.
+
+Despite its name, VaultState has nothing to do with security or secret storage.
+Read [Limitations and risks](#limitations-and-risks) before relying on it.
 
 ## Installation
+
+Requires Python 3.9 or newer. Install from a checkout of this repository:
 
 ```bash
 pip install .
@@ -15,7 +27,7 @@ For development (adds `pytest`, `ruff`, `mypy`):
 pip install -e ".[dev]"
 ```
 
-Dependencies are declared in `pyproject.toml` (currently just `psygnal>=0.11`).
+The only runtime dependency is `psygnal>=0.11`.
 
 ## Quick Start
 
@@ -84,6 +96,62 @@ fsm.event("init_ok")
 print(fsm.get_current_state())        # "mp_init_01"
 ```
 
+## Limitations and risks
+
+### Not suitable for
+
+- **Safety-critical control.** The bundled example describes vehicle formations,
+  but only as sample data. VaultState has no timing guarantees, watchdog,
+  redundancy or certification. Do not make it the only safeguard for vehicles,
+  machines or people.
+- **Access control or secrets.** Anyone who can call `event()` can trigger any
+  transition available in the current state. Configuration data is plain text.
+
+### Runtime behaviour
+
+- **Not thread-safe.** There are no locks. Concurrent calls to `event()` or
+  `reset()` can lose or misorder transitions. Use one thread, or lock around
+  every call.
+- **Callbacks run synchronously.** A slow callback blocks `event()`; there is no
+  `asyncio` support.
+- **No rollback.** The state changes *before* listeners are called. If a callback
+  raises, `event()` raises `psygnal.EmitLoopError`, remaining listeners may not
+  be notified, and the FSM stays in the new state.
+- **Callbacks can lag behind.** If a callback triggers another transition,
+  notifications are queued and delivered in order. `get_current_state()` may then
+  already be ahead of the state passed to the callback. Callbacks that keep
+  triggering each other end in a `RecursionError`.
+- **Unknown events do not raise.** They are logged as a warning and `event()`
+  returns `False`. `automa_event.emit()` gives no return value, so use `event()`
+  if you need to know the outcome.
+- **Self-transitions do nothing.** A transition to the same state returns `False`,
+  emits no signal and adds no history entry.
+- **History grows without limit.** Every state change is kept in memory until
+  `reset()`. Call it periodically in long-running processes, or expect memory
+  use to rise.
+- **No persistence.** State and history are lost when the process ends, and
+  changes to the JSON file are not picked up by a running FSM.
+
+### Configuration
+
+- **Only the structure is checked.** Unknown keys are ignored, so a typo such as
+  `"transitions"` instead of `"transition"` silently yields a state with no way
+  out. Unreachable states and dead ends are not reported.
+- **Duplicate JSON keys are not detected.** The last one wins, so a state defined
+  twice silently loses its first definition.
+- **`version` is not evaluated**, and the contents of `data` are not validated.
+- **Load only files you trust.** Loading does not execute code, but there is no
+  size limit, and a file controls the state flow and all data your application
+  reads from it.
+- **Configuration may end up in logs.** State names, event names and the file path
+  are logged; values from `data` are not.
+
+### Model
+
+This is a flat FSM: no hierarchical or parallel states, guards, timeouts, or
+entry/exit actions. A state named `Superstate`, as in the example, has no special
+meaning.
+
 ## Logging
 
 VaultState uses Python's standard `logging` module.
@@ -102,9 +170,9 @@ logger.setLevel(logging.INFO)
 
 Levels used:
 
-- **DEBUG**: transitions, state changes, data access
-- **INFO**: successful operations and state transitions
-- **WARNING**: invalid transitions, missing data, validation warnings (non-strict mode)
+- **DEBUG**: queries, data access, transitions found while loading
+- **INFO**: initialization, state changes, reset
+- **WARNING**: events with no matching transition, ignored transitions (non-strict mode)
 - **ERROR**: validation errors, file errors
 
 ## API Reference
@@ -112,11 +180,13 @@ Levels used:
 ### Constructor
 
 ```python
-VaultState(filename: str, strict_mode: bool = True)
+VaultState(filename: str | os.PathLike[str], strict_mode: bool = True)
 ```
 
 - `filename`: path to the JSON configuration file
-- `strict_mode`: if `True`, raises exceptions on validation errors; if `False`, logs warnings instead
+- `strict_mode`: decides what happens if a transition points to an undefined state.
+  `True` raises `FSMValidationError`; `False` logs a warning and ignores that
+  transition. All other validation errors raise in both modes.
 
 Raises `FSMValidationError` on invalid configuration, `FileNotFoundError` if the file doesn't exist.
 
@@ -133,12 +203,14 @@ get_state_history() -> list[str]
 ```python
 get_data() -> dict[str, Any]
 ```
-Data for the current state, merged with global data.
+Data for the current state, merged with global data. On equal keys the state wins;
+nested values are replaced, not merged. Returns a copy.
 
 ```python
 get_data_state(state: str | None = None) -> dict[str, Any]
 ```
-Data for a specific state, or global data if `state=None`.
+Data for a specific state, or global data if `state=None`. Returns a
+copy; an unknown state yields an empty dictionary.
 
 ### Transitions
 
@@ -157,7 +229,7 @@ is_valid_transition(event: str) -> bool
 ```python
 reset() -> None
 ```
-Resets to the initial state and clears history.
+Resets to the initial state and clears history. Always emits `automa_state_changed`.
 
 ```python
 export_graph() -> dict[str, Any]
@@ -173,7 +245,7 @@ Returns:
 
 ### Signals
 
-Two class-level signals, provided by `psygnal`:
+Two `psygnal` signals. They are declared on the class, but each instance has its own:
 
 ```python
 VaultState.automa_event          # trigger an event
@@ -185,11 +257,9 @@ fsm.automa_state_changed.connect(lambda new_state: print(f"New state: {new_state
 fsm.automa_event.emit("init_ok")
 ```
 
-> psygnal keeps only a `weakref` to connected bound methods. A bare bound
-> method of a builtin type (e.g. `some_list.append`) is garbage-collected
-> immediately after `connect()` returns, so the callback silently never
-> fires. Connect a plain function, a lambda, or a bound method of a
-> long-lived object instead (see `tests/test_vault_state.py` for examples).
+> psygnal holds bound methods only weakly. If you connect `listener.on_change`,
+> keep a reference to `listener`; once it is garbage-collected, the callback
+> silently stops firing. Functions and lambdas are kept alive by the signal.
 
 ## JSON Schema
 
@@ -219,8 +289,9 @@ Validation rules:
 
 - `state` must be present
 - `initial` must be present and defined in `state`
-- all transition targets must exist in `state`
-- states and transitions must be dictionaries
+- `state`, each state, and every `transition` and `data` must be dictionaries
+- transition targets must be strings
+- all transition targets must exist in `state` (see `strict_mode`)
 
 ## Error Handling
 
@@ -246,7 +317,7 @@ Tests live in `tests/test_vault_state.py` and cover validation (missing/invalid
 fields, strict vs. non-strict mode), transitions, state history, data merging,
 signals, and `export_graph()`.
 
-`vault_state.py` also has a manual smoke test when run directly:
+Running the module directly walks through the example FSM:
 
 ```bash
 python vault_state.py
@@ -260,11 +331,8 @@ mypy
 ```
 
 Both are configured in `pyproject.toml` and run in CI (`.github/workflows/ci.yml`)
-across Python 3.9–3.13, along with `pytest`.
+across Python 3.9–3.14, along with `pytest`.
 
 ## License
 
-```
-Copyright [2025] [ecki]
-SPDX-License-Identifier: Apache-2.0
-```
+Copyright 2025 ecki. Licensed under [Apache-2.0](LICENSE).

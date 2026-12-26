@@ -1,15 +1,15 @@
 # Copyright [2025] [ecki]
 # SPDX-License-Identifier: Apache-2.0
 
-"""
-Improved Finite State Machine implementation with enhanced validation and error handling.
-"""
+"""JSON-based finite state machine with validation and signals."""
 from __future__ import annotations
 
+import copy
 import json
 import logging
+import os
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from psygnal import Signal
 
@@ -21,6 +21,12 @@ class FSMValidationError(Exception):
     """Custom exception for FSM validation errors."""
 
 
+def _fail(message: str) -> NoReturn:
+    """Log a validation error and raise it."""
+    logger.error(message)
+    raise FSMValidationError(message)
+
+
 class VaultState:
     """
     Finite State Machine implementation based on JSON configuration.
@@ -29,15 +35,19 @@ class VaultState:
     """
 
     automa_event = Signal(str)
-    automa_state_changed = Signal(str)
+    # "queued": if a callback triggers another transition, every listener still
+    # sees the state changes in the order in which they happened.
+    automa_state_changed = Signal(str, reemission="queued")
 
-    def __init__(self, filename: str, strict_mode: bool = True):
+    def __init__(self, filename: str | os.PathLike[str], strict_mode: bool = True):
         """
         Initialize the FSM from a JSON file.
 
         Args:
             filename: Path to the FSM JSON configuration file
-            strict_mode: If True, raises exceptions on validation errors
+            strict_mode: If True, a transition to an undefined state raises. If False,
+                such a transition is logged and ignored. All other validation errors
+                raise in both modes.
 
         Raises:
             FSMValidationError: If the FSM configuration is invalid
@@ -75,7 +85,8 @@ class VaultState:
             with open(self.__filename, encoding='utf-8') as file:
                 self.__data = json.load(file)
             logger.debug(f"Successfully loaded JSON from {self.__filename}")
-        except json.JSONDecodeError as e:
+        except (ValueError, RecursionError) as e:
+            # ValueError covers JSONDecodeError and UnicodeDecodeError
             error_msg = f"Invalid JSON in {self.__filename}: {e}"
             logger.error(error_msg)
             raise FSMValidationError(error_msg) from e
@@ -93,61 +104,59 @@ class VaultState:
         """
         logger.debug("Starting FSM validation")
 
-        # Check required fields
-        if "state" not in self.__data:
-            error_msg = "Missing 'state' field in FSM configuration"
-            logger.error(error_msg)
-            raise FSMValidationError(error_msg)
+        if not isinstance(self.__data, dict):
+            _fail("FSM configuration must be a JSON object (dictionary)")
 
-        if "initial" not in self.__data:
-            error_msg = "Missing 'initial' field in FSM configuration"
-            logger.error(error_msg)
-            raise FSMValidationError(error_msg)
+        for field in ("state", "initial"):
+            if field not in self.__data:
+                _fail(f"Missing '{field}' field in FSM configuration")
 
-        initial_state = self.__data.get("initial", "")
-        states = self.__data.get("state", {})
+        initial_state = self.__data["initial"]
+        states = self.__data["state"]
 
-        # Validate initial state exists
+        if not isinstance(states, dict):
+            _fail("Field 'state' must be a dictionary")
+        if not isinstance(initial_state, str):
+            _fail("Field 'initial' must be a string")
         if initial_state not in states:
-            error_msg = f"Initial state '{initial_state}' not found in state definitions"
-            logger.error(error_msg)
-            raise FSMValidationError(error_msg)
+            _fail(f"Initial state '{initial_state}' not found in state definitions")
+        if not isinstance(self.__data.get("data", {}), dict):
+            _fail("Global 'data' must be a dictionary")
 
         # Build transition dictionary
-        transition_count = 0
         for state, value in states.items():
             if not isinstance(value, dict):
-                error_msg = f"State '{state}' must be a dictionary"
-                logger.error(error_msg)
-                raise FSMValidationError(error_msg)
+                _fail(f"State '{state}' must be a dictionary")
+            if not isinstance(value.get("data", {}), dict):
+                _fail(f"Data for state '{state}' must be a dictionary")
 
             transitions = value.get("transition", {})
             if not isinstance(transitions, dict):
-                error_msg = f"Transitions for state '{state}' must be a dictionary"
-                logger.error(error_msg)
-                raise FSMValidationError(error_msg)
+                _fail(f"Transitions for state '{state}' must be a dictionary")
 
             for event, target_state in transitions.items():
-                # Validate target state exists
+                if not isinstance(target_state, str):
+                    _fail(f"Target for event '{event}' in state '{state}' must be a string")
+
                 if target_state not in states:
                     msg = (
                         f"Target state '{target_state}' for event '{event}' "
                         f"in state '{state}' doesn't exist"
                     )
                     if self.__strict_mode:
-                        logger.error(msg)
-                        raise FSMValidationError(msg)
-                    else:
-                        logger.warning(msg)
+                        _fail(msg)
+                    logger.warning(f"{msg}; transition ignored")
+                    continue
 
                 self.__transition_dict[(state, event)] = target_state
-                transition_count += 1
                 logger.debug(f"Added transition: {state} --[{event}]--> {target_state}")
 
         self.__current_state = initial_state
         self.__state_history.append(initial_state)
 
-        logger.info(f"Validation complete: {len(states)} states, {transition_count} transitions")
+        logger.info(
+            f"Validation complete: {len(states)} states, {len(self.__transition_dict)} transitions"
+        )
 
     def get_current_state(self) -> str:
         """Returns the current state name."""
@@ -160,8 +169,8 @@ class VaultState:
         return self.__state_history.copy()
 
     def get_data(self) -> dict[str, Any]:
-        """Returns data for the current state merged with global data."""
-        global_data = self.__data.get("data", {})
+        """Returns a copy of the current state's data merged with global data."""
+        global_data = self.get_data_state()
         state_data = self.get_data_state(self.__current_state)
 
         # Merge global and state-specific data (state data takes precedence)
@@ -171,7 +180,7 @@ class VaultState:
 
     def get_data_state(self, state: str | None = None) -> dict[str, Any]:
         """
-        Returns data for a specific state or global data.
+        Returns a copy of the data for a specific state, or of the global data.
 
         Args:
             state: State name, or None for global data
@@ -182,11 +191,11 @@ class VaultState:
         if state is None:
             data = self.__data.get("data", {})
             logger.debug(f"Global data queried: {len(data)} keys")
-            return data
+            return copy.deepcopy(data)
 
         data = self.__data.get("state", {}).get(state, {}).get("data", {})
         logger.debug(f"Data for state '{state}': {len(data)} keys")
-        return data
+        return copy.deepcopy(data)
 
     def event(self, event: str | None = None) -> bool:
         """
@@ -196,7 +205,7 @@ class VaultState:
             event: Event name to process
 
         Returns:
-            True if state changed, False otherwise
+            True if state changed, False otherwise (including self-transitions)
         """
         if event is None:
             logger.warning("event() called with None")
@@ -288,7 +297,7 @@ class VaultState:
         return graph
 
 
-def test_state_changed_signal(new_state: str) -> None:
+def _print_state_changed(new_state: str) -> None:
     """Callback for state change signal."""
     print(f"✓ State changed to: {new_state}")
 
@@ -300,14 +309,14 @@ if __name__ == '__main__':
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
     )
 
-    # Test the improved FSM
-    print("=== Testing Improved VaultState FSM ===\n")
+    # Walk through the example FSM
+    print("=== VaultState FSM demo ===\n")
 
-    json_file = "example_fsm.json"
+    json_file = Path(__file__).parent / "example_fsm.json"
 
     try:
         fsm = VaultState(json_file)
-        fsm.automa_state_changed.connect(test_state_changed_signal)
+        fsm.automa_state_changed.connect(_print_state_changed)
 
         print(f"\nInitial state: {fsm.get_current_state()}")
         print(f"Global + state data: {fsm.get_data()}")
