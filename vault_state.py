@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """JSON-based finite state machine with validation and signals."""
-from __future__ import annotations
 
 import copy
 import json

@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vault-automa"
-version = "1.0.0"
+version = "0.0.4"
 description = "JSON-based Finite State Machine with signal support"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "ecki" }]
-requires-python = ">=3.9"
+requires-python = ">=3.12"
 dependencies = [
     "psygnal>=0.11",
 ]
@@ -27,7 +27,7 @@ py-modules = ["vault_state"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py39"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "N", "C4", "PIE", "RUF"]

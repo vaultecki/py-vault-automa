@@ -15,7 +15,7 @@ Read [Limitations and risks](#limitations-and-risks) before relying on it.
 
 ## Installation
 
-Requires Python 3.9 or newer. Install from a checkout of this repository:
+Requires Python 3.12 or newer. Install from a checkout of this repository:
 
 ```bash
 pip install .
@@ -331,7 +331,7 @@ mypy
 ```
 
 Both are configured in `pyproject.toml` and run in CI (`.github/workflows/ci.yml`)
-across Python 3.9–3.14, along with `pytest`.
+across Python 3.12–3.14, along with `pytest`.
 
 ## License
 
